@@ -1,0 +1,556 @@
+/* RedBeat Crimson & Obsidian Responsive Theme */
+
+Screen {
+    background: #0D0D0D;
+    color: #F5F5F5;
+    layout: vertical;
+}
+
+/* ---------------- 2-Second Startup Splash Screen ---------------- */
+SplashScreen {
+    align: center middle;
+    background: #0D0D0D;
+}
+
+#splash-card {
+    width: 64;
+    max-width: 92%;
+    height: auto;
+    background: #141414;
+    border: heavy #FF1E27;
+    padding: 2 3;
+    layout: vertical;
+    align: center middle;
+}
+
+#splash-logo {
+    width: 100%;
+    text-align: center;
+    color: #FF1E27;
+    text-style: bold;
+}
+
+#splash-sub {
+    width: 100%;
+    text-align: center;
+    color: #A0A0A0;
+    margin-top: 1;
+}
+
+#splash-divider {
+    width: 100%;
+    text-align: center;
+    color: #E50914;
+    margin: 1 0;
+}
+
+#splash-author {
+    width: 100%;
+    text-align: center;
+    color: #F5F5F5;
+    text-style: bold;
+}
+
+#splash-brand {
+    width: 100%;
+    text-align: center;
+    color: #FF5A5F;
+    text-style: bold;
+    margin-top: 1;
+}
+
+/* ---------------- Header Bar ---------------- */
+HeaderBar {
+    height: 3;
+    background: #141414;
+    border-bottom: heavy #E50914;
+    layout: horizontal;
+    padding: 0 1;
+    align-vertical: middle;
+}
+
+#brand-title {
+    width: auto;
+    color: #FF1E27;
+    text-style: bold;
+    padding: 0 1;
+    content-align: left middle;
+}
+
+#nav-tabs {
+    width: 1fr;
+    height: 3;
+    layout: horizontal;
+    align-vertical: middle;
+    overflow-x: auto;
+}
+
+.nav-tab {
+    height: 1;
+    min-width: 0;
+    width: auto;
+    margin: 1 1 0 0;
+    padding: 0 1;
+    background: #1C1C1C;
+    color: #A0A0A0;
+    border: none;
+}
+
+.nav-tab:hover {
+    background: #2A1012;
+    color: #F5F5F5;
+}
+
+.nav-tab.-active {
+    background: #E50914;
+    color: #F5F5F5;
+    text-style: bold;
+}
+
+#auth-badge-btn {
+    width: auto;
+    min-width: 0;
+    height: 1;
+    margin: 1 0 0 1;
+    padding: 0 1;
+    background: #1C1C1C;
+    color: #FF5A5F;
+    border: none;
+    text-style: bold;
+}
+
+#auth-badge-btn.-logged-in {
+    background: #3A0B0E;
+    color: #FF5A5F;
+}
+
+#auth-badge-btn:hover {
+    background: #FF1E27;
+    color: #F5F5F5;
+}
+
+/* ---------------- Main Workspace ---------------- */
+#workspace {
+    height: 1fr;
+    layout: horizontal;
+    background: #0D0D0D;
+}
+
+#left-pane {
+    width: 1fr;
+    min-width: 42;
+    height: 100%;
+    background: #141414;
+    border: round #2A2A2A;
+    margin: 1 0 0 1;
+    padding: 0 1;
+    layout: vertical;
+}
+
+#left-pane:focus-within {
+    border: round #E50914;
+}
+
+#right-pane {
+    width: 32%;
+    min-width: 28;
+    max-width: 38;
+    height: 100%;
+    background: #141414;
+    border: round #E50914;
+    margin: 1 1 0 1;
+    padding: 0 1;
+    layout: vertical;
+    overflow-y: auto;
+}
+
+/* ---------------- Search & Filter Bar ---------------- */
+.toolbar-row {
+    height: 3;
+    layout: horizontal;
+    margin: 1 0 0 0;
+    align-vertical: middle;
+}
+
+.search-input {
+    width: 1fr;
+    background: #0D0D0D;
+    color: #F5F5F5;
+    border: tall #333333;
+}
+
+.search-input:focus {
+    border: tall #FF1E27;
+}
+
+.red-btn {
+    height: 3;
+    min-width: 8;
+    width: auto;
+    margin-left: 1;
+    padding: 0 1;
+    background: #E50914;
+    color: #F5F5F5;
+    border: none;
+    text-style: bold;
+}
+
+.red-btn:hover {
+    background: #FF1E27;
+}
+
+.secondary-btn {
+    height: 3;
+    min-width: 8;
+    width: auto;
+    margin-left: 1;
+    padding: 0 1;
+    background: #1E1E1E;
+    color: #FF5A5F;
+    border: tall #4A1518;
+}
+
+.secondary-btn:hover {
+    background: #3A0B0E;
+    color: #F5F5F5;
+    border: tall #FF5A5F;
+}
+
+.subtab-row {
+    height: 2;
+    layout: horizontal;
+    margin: 0;
+    align-vertical: middle;
+    overflow-x: auto;
+}
+
+.pill-btn {
+    height: 1;
+    min-width: 0;
+    width: auto;
+    margin: 1 1 0 0;
+    padding: 0 1;
+    background: #1C1C1C;
+    color: #A0A0A0;
+    border: none;
+}
+
+.pill-btn:hover {
+    background: #2C1214;
+    color: #F5F5F5;
+}
+
+.pill-btn.-active {
+    background: #FF5A5F;
+    color: #0D0D0D;
+    text-style: bold;
+}
+
+#pane-status-line {
+    height: auto;
+    max-height: 2;
+    color: #A0A0A0;
+    margin: 0 0 1 0;
+}
+
+/* ---------------- DataTable ---------------- */
+DataTable {
+    height: 1fr;
+    background: #0D0D0D;
+    color: #F5F5F5;
+    scrollbar-background: #141414;
+    scrollbar-color: #E50914;
+    scrollbar-color-hover: #FF1E27;
+    scrollbar-color-active: #FF5A5F;
+}
+
+DataTable > .datatable--header {
+    background: #1C1C1C;
+    color: #FF5A5F;
+    text-style: bold;
+}
+
+DataTable > .datatable--cursor {
+    background: #E50914;
+    color: #F5F5F5;
+    text-style: bold;
+}
+
+DataTable > .datatable--hover {
+    background: #261012;
+}
+
+/* ---------------- Genres / Library Split ---------------- */
+#genres-split {
+    height: 1fr;
+    layout: horizontal;
+}
+
+#genres-list {
+    width: 26;
+    max-width: 34%;
+    height: 100%;
+    background: #0D0D0D;
+    border-right: solid #2B2B2B;
+    margin-right: 1;
+    scrollbar-color: #E50914;
+}
+
+#genres-list > ListItem {
+    padding: 0 1;
+    color: #F5F5F5;
+}
+
+#genres-list > ListItem.--highlight {
+    background: #E50914;
+    color: #F5F5F5;
+    text-style: bold;
+}
+
+/* ---------------- Guest Banner ---------------- */
+#guest-banner {
+    height: auto;
+    background: #1B0D0F;
+    border: round #FF1E27;
+    padding: 1 2;
+    margin: 1 0;
+}
+
+.guest-banner-title {
+    color: #FF5A5F;
+    text-style: bold;
+}
+
+.guest-banner-desc {
+    color: #A0A0A0;
+    margin-bottom: 1;
+}
+
+/* ---------------- Right Pane: Now Playing Card ---------------- */
+#np-header {
+    color: #FF1E27;
+    text-style: bold;
+    height: 1;
+    margin-top: 1;
+    margin-bottom: 0;
+}
+
+#cover-art-box {
+    width: 100%;
+    height: 12;
+    content-align: center middle;
+    background: #0D0D0D;
+    border: round #333333;
+    padding: 0 1;
+}
+
+#np-title {
+    color: #F5F5F5;
+    text-style: bold;
+    margin-top: 1;
+    height: auto;
+}
+
+#np-artist {
+    color: #FF5A5F;
+    height: auto;
+}
+
+#np-meta {
+    color: #A0A0A0;
+    margin-top: 0;
+    height: auto;
+}
+
+#download-box {
+    margin-top: 1;
+    margin-bottom: 1;
+    padding: 0 1;
+    background: #0D0D0D;
+    border: round #2E2E2E;
+    height: auto;
+}
+
+#download-box.-active {
+    border: round #FF1E27;
+}
+
+#dl-title {
+    color: #FF5A5F;
+    text-style: bold;
+    height: 1;
+}
+
+#dl-status {
+    color: #A0A0A0;
+    height: auto;
+}
+
+ProgressBar > .bar--bar {
+    color: #FF1E27;
+    background: #262626;
+}
+
+ProgressBar > .bar--complete {
+    color: #FF5A5F;
+}
+
+/* ---------------- Bottom Persistent Player Bar ---------------- */
+PlayerBar {
+    height: 4;
+    background: #141414;
+    border-top: heavy #E50914;
+    padding: 0 1;
+    layout: vertical;
+}
+
+#seek-row {
+    height: 1;
+    layout: horizontal;
+    margin-top: 0;
+    align-vertical: middle;
+}
+
+#time-elapsed {
+    width: 7;
+    color: #F5F5F5;
+    text-align: left;
+}
+
+#time-total {
+    width: 7;
+    color: #A0A0A0;
+    text-align: right;
+}
+
+SeekBar {
+    width: 1fr;
+    height: 1;
+    margin: 0 1;
+    content-align: left middle;
+}
+
+#controls-row {
+    height: 2;
+    layout: horizontal;
+    align-vertical: middle;
+    align-horizontal: center;
+    overflow-x: auto;
+}
+
+.ctrl-btn {
+    height: 1;
+    min-width: 0;
+    width: auto;
+    margin: 1 1 0 0;
+    padding: 0 1;
+    background: #1E1E1E;
+    color: #F5F5F5;
+    border: none;
+}
+
+.ctrl-btn.-vol {
+    margin: 1 0 0 0;
+    padding: 0 1;
+}
+
+.ctrl-btn:hover {
+    background: #3A0B0E;
+    color: #FF5A5F;
+}
+
+.ctrl-btn.-primary {
+    background: #E50914;
+    color: #F5F5F5;
+    text-style: bold;
+}
+
+.ctrl-btn.-primary:hover {
+    background: #FF1E27;
+}
+
+.ctrl-btn.-danger {
+    color: #FF5A5F;
+}
+
+#vol-readout {
+    width: auto;
+    min-width: 4;
+    margin: 1 0 0 0;
+    padding: 0 1;
+    color: #A0A0A0;
+}
+
+/* ---------------- Bottom Watermark Bar ---------------- */
+BottomWatermarkBar {
+    height: 1;
+    background: #0D0D0D;
+    padding: 0 1;
+}
+
+#bottom-strip {
+    height: 1;
+    width: 100%;
+    layout: horizontal;
+}
+
+#shortcut-hints {
+    width: 1fr;
+    color: #777777;
+    overflow: hidden;
+}
+
+#watermark-label {
+    width: auto;
+    color: #FF5A5F;
+    text-style: bold;
+    text-align: right;
+    padding-left: 2;
+}
+
+/* ---------------- Modals ---------------- */
+ModalScreen {
+    align: center middle;
+    background: rgba(0, 0, 0, 0.80);
+}
+
+.modal-card {
+    width: 72;
+    max-width: 94%;
+    height: auto;
+    max-height: 92%;
+    background: #141414;
+    border: heavy #FF1E27;
+    padding: 1 2;
+    layout: vertical;
+    overflow-y: auto;
+}
+
+.modal-title {
+    color: #FF1E27;
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.modal-body {
+    color: #F5F5F5;
+    margin-bottom: 1;
+}
+
+.modal-muted {
+    color: #A0A0A0;
+    margin-bottom: 1;
+}
+
+.modal-row {
+    height: 3;
+    layout: horizontal;
+    margin-bottom: 1;
+    align-vertical: middle;
+}
+
+#login-status-msg {
+    color: #FF5A5F;
+    height: auto;
+    margin-bottom: 1;
+}
