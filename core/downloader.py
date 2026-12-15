@@ -8,6 +8,7 @@ import queue
 import shutil
 import tempfile
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -17,6 +18,7 @@ from mutagen.id3 import APIC, COMM, ID3, TALB, TCON, TDRC, TIT2, TPE1, TRCK, TXX
 from mutagen.mp3 import MP3
 from PIL import Image, ImageOps
 
+from core.dedup import compute_waveform_signature
 from core.library import LocalLibrary
 from core.models import DownloadProgress, Track, get_music_root, infer_genre_name, sanitize_filename
 from core.youtube_client import YouTubeClient
@@ -253,6 +255,7 @@ class Downloader:
                 )
             )
 
+            downloaded_at = datetime.now().strftime("%Y-%m-%d %H:%M")
             cover_bytes = self._fetch_square_cover_jpeg(thumb_url)
             self._embed_id3_tags(
                 mp3_path=temp_mp3,
@@ -265,6 +268,7 @@ class Downloader:
                 webpage_url=webpage_url,
                 video_id=video_id,
                 playlist_tag=track.playlist_tag,
+                downloaded_at=downloaded_at,
                 cover_jpeg=cover_bytes,
             )
 
@@ -279,9 +283,12 @@ class Downloader:
             dest_path = dest_dir / f"{base_name}.mp3"
 
             # Avoid overwriting different tracks on collision; overwrite if same video_id
+            reused_index = 0
             if dest_path.exists():
                 existing = self.library.find_local_match(video_id=video_id)
-                if not existing or Path(existing.local_path or "") != dest_path:
+                if existing and Path(existing.local_path or "") == dest_path:
+                    reused_index = existing.track_index
+                else:
                     counter = 2
                     while dest_path.exists():
                         dest_path = dest_dir / f"{base_name} ({counter}).mp3"
@@ -293,6 +300,9 @@ class Downloader:
             duration = float(getattr(audio_info, "length", 0.0) or track.duration or 0.0)
             bitrate = int(getattr(audio_info, "bitrate", 0) or 0) // 1000
             size_bytes = dest_path.stat().st_size
+
+            assigned_index = reused_index if reused_index > 0 else self.library.allocate_next_number()
+            wave_sig = compute_waveform_signature(dest_path)
 
             final_track = Track(
                 video_id=video_id,
@@ -311,6 +321,9 @@ class Downloader:
                 file_size_bytes=size_bytes,
                 source_kind="local",
                 item_type="track",
+                track_index=assigned_index,
+                downloaded_at=downloaded_at,
+                waveform_sig=wave_sig,
             )
             self.library.upsert_track(final_track)
 
@@ -319,7 +332,7 @@ class Downloader:
                 title=title,
                 artist=artist,
                 percent=100.0,
-                stage="Saved to RedBeat_Music",
+                stage=f"Saved as #{assigned_index}",
                 done=True,
                 output_path=str(dest_path),
                 genre=genre,
@@ -354,6 +367,7 @@ class Downloader:
         webpage_url: str,
         video_id: str,
         playlist_tag: str,
+        downloaded_at: str,
         cover_jpeg: Optional[bytes],
     ) -> None:
         """Write ID3v2.4 metadata and cover art (APIC) compatible with Windows File Explorer."""
@@ -386,6 +400,8 @@ class Downloader:
             tags.add(TXXX(encoding=3, desc="REDBEAT_VIDEO_ID", text=video_id))
         if playlist_tag:
             tags.add(TXXX(encoding=3, desc="REDBEAT_PLAYLIST", text=playlist_tag))
+        if downloaded_at:
+            tags.add(TXXX(encoding=3, desc="REDBEAT_DATE", text=downloaded_at))
         if cover_jpeg:
             tags.add(
                 APIC(

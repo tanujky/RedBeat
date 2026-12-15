@@ -83,22 +83,31 @@ def _find_binary(name: str, extra_dirs: list[Path]) -> Optional[str]:
 
 def _discover_winget_ffmpeg_dirs() -> list[Path]:
     dirs: list[Path] = []
-    local_app = os.environ.get("LOCALAPPDATA", "")
-    if local_app:
-        winget_root = Path(local_app) / "Microsoft" / "WinGet" / "Packages"
-        if winget_root.is_dir():
-            for pkg in winget_root.glob("*FFmpeg*"):
-                for bin_dir in pkg.rglob("bin"):
-                    if (bin_dir / "ffmpeg.exe").is_file():
-                        dirs.append(bin_dir)
-    for common in (
-        Path("C:/ffmpeg/bin"),
-        Path("C:/Program Files/ffmpeg/bin"),
-        Path.home() / "scoop" / "shims",
-        Path("C:/ProgramData/chocolatey/bin"),
-    ):
-        if common.is_dir():
-            dirs.append(common)
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            winget_root = Path(local_app) / "Microsoft" / "WinGet" / "Packages"
+            if winget_root.is_dir():
+                for pkg in winget_root.glob("*FFmpeg*"):
+                    for bin_dir in pkg.rglob("bin"):
+                        if (bin_dir / "ffmpeg.exe").is_file():
+                            dirs.append(bin_dir)
+        for common in (
+            Path("C:/ffmpeg/bin"),
+            Path("C:/Program Files/ffmpeg/bin"),
+            Path.home() / "scoop" / "shims",
+            Path("C:/ProgramData/chocolatey/bin"),
+        ):
+            if common.is_dir():
+                dirs.append(common)
+    elif sys.platform == "darwin":
+        for common in (Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
+            if common.is_dir():
+                dirs.append(common)
+    else:
+        for common in (Path("/usr/local/bin"), Path("/usr/bin"), Path.home() / ".local" / "bin"):
+            if common.is_dir():
+                dirs.append(common)
     return dirs
 
 
@@ -114,14 +123,15 @@ def _check_mpv() -> bool:
 
 
 def _check_vlc() -> tuple[bool, Optional[str]]:
-    """Check if libvlc / python-vlc is usable on this machine."""
+    """Check if libvlc / python-vlc is usable on Windows, macOS, or Linux."""
     candidate_dirs = [
         Path("C:/Program Files/VideoLAN/VLC"),
         Path("C:/Program Files (x86)/VideoLAN/VLC"),
+        Path("/Applications/VLC.app/Contents/MacOS/lib"),
     ]
     vlc_dir: Optional[str] = None
     for d in candidate_dirs:
-        if (d / "libvlc.dll").is_file():
+        if (d / "libvlc.dll").is_file() or (d / "libvlc.dylib").is_file():
             vlc_dir = str(d)
             if hasattr(os, "add_dll_directory"):
                 try:

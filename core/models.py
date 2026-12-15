@@ -10,14 +10,18 @@ from typing import Optional
 
 
 def get_music_root() -> Path:
-    """Return %USERPROFILE%\\Desktop\\RedBeat_Music\\."""
+    """Return %USERPROFILE%\\Desktop\\RedBeat_Music\\ (or ~/Desktop/RedBeat_Music on macOS/Linux)."""
     userprofile = os.environ.get("USERPROFILE")
     base = Path(userprofile) if userprofile else Path.home()
-    return base / "Desktop" / "RedBeat_Music"
+    desktop = base / "Desktop"
+    if desktop.is_dir() or os.name == "nt":
+        return desktop / "RedBeat_Music"
+    music_dir = base / "Music"
+    return (music_dir if music_dir.is_dir() else base) / "RedBeat_Music"
 
 
 def get_app_data_dir() -> Path:
-    """Return %USERPROFILE%\\.redbeat\\."""
+    """Return %USERPROFILE%\\.redbeat\\ (or ~/.redbeat)."""
     userprofile = os.environ.get("USERPROFILE")
     base = Path(userprofile) if userprofile else Path.home()
     return base / ".redbeat"
@@ -157,6 +161,9 @@ class Track:
     playlist_id: str = ""
     source_playlist_id: str = ""
     track_count: int = 0
+    track_index: int = 0         # Sequential 1-based local library number (#1, #2, ...)
+    downloaded_at: str = ""      # Download date/time string (YYYY-MM-DD HH:MM)
+    waveform_sig: str = ""       # Cached sound wave fingerprint JSON
 
     @property
     def is_local(self) -> bool:
@@ -171,11 +178,23 @@ class Track:
         return "🎵"
 
     @property
+    def number_str(self) -> str:
+        return f"#{self.track_index}" if self.track_index > 0 else "—"
+
+    @property
+    def downloaded_date_short(self) -> str:
+        if not self.downloaded_at:
+            return "—"
+        return self.downloaded_at[:10]
+
+    @property
     def status_badge(self) -> str:
         if self.item_type in ("playlist", "album"):
             count_txt = f"{self.track_count} tracks" if self.track_count else "Playlist"
             return f"[📁 {count_txt}]"
-        return "[✓ MP3]" if self.is_local else "[☁ STREAM]"
+        if self.is_local:
+            return f"[✓ MP3 #{self.track_index}]" if self.track_index > 0 else "[✓ MP3]"
+        return "[☁ STREAM]"
 
     @property
     def duration_str(self) -> str:

@@ -3,16 +3,16 @@ requires = ["setuptools>=65.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "redbeat"
-version = "1.0.0"
-description = "RedBeat (ytm-red-tui) — A Crimson & Obsidian Terminal User Interface for searching, streaming, downloading, organizing, and playing YouTube & YouTube Music tracks as high-quality tagged MP3s."
+name = "redbeat-elite"
+version = "2.0.0"
+description = "RedBeat Elite (v2.0) — Plug-and-play Crimson & Obsidian Terminal UI for searching, streaming, downloading, auto-categorizing, numbering, waveform-deduplicating, and playing YouTube & YouTube Music tracks as ID3v2.4 MP3s."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
     { name = "Dr. Tanuj Kumar Yadav", email = "tkylabs.in@gmail.com" },
 ]
-keywords = ["youtube-music", "tui", "textual", "mp3", "music-player", "yt-dlp", "terminal"]
+keywords = ["youtube-music", "tui", "textual", "mp3", "music-player", "yt-dlp", "terminal", "audio-fingerprint", "redbeat-elite"]
 dependencies = [
     "textual>=8.0.0",
     "yt-dlp>=2026.1.1",
@@ -26,9 +26,11 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://TKYLabs.in"
-Repository = "https://github.com/tanujky/RedBeat"
+Repository = "https://github.com/tanujky/RedBeat-Elite"
+Legacy = "https://github.com/tanujky/RedBeat"
 Contact = "mailto:tkylabs.in@gmail.com"
 
 [project.scripts]
 redbeat = "main:main"
+redbeat-elite = "main:main"
 ytm-red-tui = "main:main"

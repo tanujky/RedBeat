@@ -1,4 +1,4 @@
-"""Local Desktop music library scanner, SQLite index, config persistence, and safe file deletion."""
+"""Local Desktop music library scanner, SQLite index, numbering pool, config persistence, and safe deletion."""
 
 from __future__ import annotations
 
@@ -6,17 +6,20 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from mutagen.id3 import ID3
 from mutagen.mp3 import MP3
 
+from core.dedup import find_existing_download
 from core.models import AuthState, Track, get_app_data_dir, get_music_root
 
 
 class LocalLibrary:
-    """Manages local MP3 indexing in SQLite and app config in %USERPROFILE%\\.redbeat\\."""
+    """Manages local MP3 indexing, reusable numbering, dates, and app config in ~/.redbeat/."""
 
     def __init__(self, music_root: Optional[Path] = None, app_data_dir: Optional[Path] = None) -> None:
         self.music_root = music_root or get_music_root()
@@ -28,10 +31,18 @@ class LocalLibrary:
         self.config_path = self.app_data_dir / "config.json"
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path, timeout=10)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -52,27 +63,57 @@ class LocalLibrary:
                     webpage_url TEXT DEFAULT '',
                     playlist_tag TEXT DEFAULT '',
                     thumbnail_url TEXT DEFAULT '',
-                    mtime REAL DEFAULT 0.0
+                    mtime REAL DEFAULT 0.0,
+                    track_index INTEGER DEFAULT 0,
+                    downloaded_at TEXT DEFAULT '',
+                    waveform_sig TEXT DEFAULT ''
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS freed_numbers (
+                    num INTEGER PRIMARY KEY
+                )
+                """
+            )
+            # Safe schema migration for v1.0 databases
+            existing_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(tracks)").fetchall()
+            }
+            if "track_index" not in existing_cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN track_index INTEGER DEFAULT 0")
+            if "downloaded_at" not in existing_cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN downloaded_at TEXT DEFAULT ''")
+            if "waveform_sig" not in existing_cols:
+                conn.execute("ALTER TABLE tracks ADD COLUMN waveform_sig TEXT DEFAULT ''")
+
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_video_id ON tracks(video_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_genre ON tracks(genre)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_index ON tracks(track_index)")
 
     # ------------------------------------------------------------------
     # Config & Auth persistence
     # ------------------------------------------------------------------
     def load_config(self) -> dict:
+        defaults = {
+            "volume": 85,
+            "loop_mode": "off",
+            "auto_filter": False,
+            "auth": {"mode": "guest"},
+        }
         if not self.config_path.is_file():
-            return {"volume": 85, "loop_mode": "off", "auth": {"mode": "guest"}}
+            return defaults
         try:
             with open(self.config_path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
             if isinstance(data, dict):
+                for k, v in defaults.items():
+                    data.setdefault(k, v)
                 return data
         except Exception:
             pass
-        return {"volume": 85, "loop_mode": "off", "auth": {"mode": "guest"}}
+        return defaults
 
     def save_config(self, config: dict) -> None:
         try:
@@ -116,6 +157,34 @@ class LocalLibrary:
         self.save_auth_state(AuthState(mode="guest"))
 
     # ------------------------------------------------------------------
+    # Reusable Sequential Numbering System
+    # ------------------------------------------------------------------
+    def allocate_next_number(self) -> int:
+        """Return the lowest freed number (from deleted songs) or next sequential integer >= 1."""
+        with self._connect() as conn:
+            used = {
+                int(row["track_index"])
+                for row in conn.execute("SELECT track_index FROM tracks WHERE track_index > 0").fetchall()
+            }
+            freed_rows = conn.execute("SELECT num FROM freed_numbers ORDER BY num ASC").fetchall()
+            for r in freed_rows:
+                candidate = int(r["num"])
+                conn.execute("DELETE FROM freed_numbers WHERE num = ?", (candidate,))
+                if candidate > 0 and candidate not in used:
+                    return candidate
+
+            nxt = 1
+            while nxt in used:
+                nxt += 1
+            return nxt
+
+    def release_number(self, num: int) -> None:
+        """Return a deleted song's number to the reusable pool."""
+        if num > 0:
+            with self._connect() as conn:
+                conn.execute("INSERT OR IGNORE INTO freed_numbers (num) VALUES (?)", (num,))
+
+    # ------------------------------------------------------------------
     # Scanning & Indexing
     # ------------------------------------------------------------------
     def _parse_mp3_file(self, path: Path, existing_row: Optional[sqlite3.Row] = None) -> Track:
@@ -137,6 +206,9 @@ class LocalLibrary:
         video_id = ""
         playlist_tag = existing_row["playlist_tag"] if existing_row else ""
         thumbnail_url = existing_row["thumbnail_url"] if existing_row else ""
+        track_index = int(existing_row["track_index"] or 0) if existing_row else 0
+        downloaded_at = str(existing_row["downloaded_at"] or "") if existing_row else ""
+        waveform_sig = str(existing_row["waveform_sig"] or "") if existing_row else ""
 
         try:
             audio = MP3(path)
@@ -169,8 +241,9 @@ class LocalLibrary:
                         video_id = str(tags[key].text[0]).strip()
                     elif key.startswith("TXXX:REDBEAT_PLAYLIST") and tags[key].text:
                         playlist_tag = str(tags[key].text[0]).strip()
+                    elif key.startswith("TXXX:REDBEAT_DATE") and tags[key].text and not downloaded_at:
+                        downloaded_at = str(tags[key].text[0]).strip()
         except Exception:
-            # Fallback to reading ID3 alone if MP3 frame header fails
             try:
                 tags = ID3(path)
                 if "TIT2" in tags and tags["TIT2"].text:
@@ -185,7 +258,14 @@ class LocalLibrary:
         if not webpage_url and existing_row:
             webpage_url = existing_row["webpage_url"] or ""
 
-        size_bytes = path.stat().st_size if path.is_file() else 0
+        stat = path.stat()
+        if not downloaded_at:
+            ts = getattr(stat, "st_ctime", None) or stat.st_mtime
+            downloaded_at = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+        if track_index <= 0:
+            track_index = self.allocate_next_number()
+
         return Track(
             video_id=video_id,
             title=title,
@@ -200,13 +280,16 @@ class LocalLibrary:
             local_path=str(path),
             playlist_tag=playlist_tag,
             bitrate_kbps=bitrate_kbps,
-            file_size_bytes=size_bytes,
+            file_size_bytes=stat.st_size,
             source_kind="local",
             item_type="track",
+            track_index=track_index,
+            downloaded_at=downloaded_at,
+            waveform_sig=waveform_sig,
         )
 
     def scan_library(self) -> list[Track]:
-        """Scan %USERPROFILE%\\Desktop\\RedBeat_Music\\ and synchronize SQLite index."""
+        """Scan RedBeat_Music, add newly discovered MP3s, assign numbers & dates, and free deleted ones."""
         self.music_root.mkdir(parents=True, exist_ok=True)
         existing_map: dict[str, sqlite3.Row] = {}
         with self._connect() as conn:
@@ -216,14 +299,32 @@ class LocalLibrary:
         found_paths: set[str] = set()
         tracks: list[Track] = []
 
-        for mp3_path in sorted(self.music_root.rglob("*.mp3")):
-            if not mp3_path.is_file():
-                continue
+        # Remove stale entries first so any externally deleted track frees its number immediately
+        disk_files = sorted(
+            (p for p in self.music_root.rglob("*.mp3") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+        )
+        disk_set = {str(p) for p in disk_files}
+        stale = [p for p in existing_map if p not in disk_set]
+        for stale_path in stale:
+            stale_num = int(existing_map[stale_path]["track_index"] or 0)
+            with self._connect() as conn:
+                conn.execute("DELETE FROM tracks WHERE local_path = ?", (stale_path,))
+            if stale_num > 0:
+                self.release_number(stale_num)
+
+        for mp3_path in disk_files:
             path_str = str(mp3_path)
             found_paths.add(path_str)
-            mtime = mp3_path.stat().st_mtime
+            stat = mp3_path.stat()
+            mtime = stat.st_mtime
             row = existing_map.get(path_str)
-            if row and abs(float(row["mtime"]) - mtime) < 0.01:
+            if (
+                row
+                and abs(float(row["mtime"]) - mtime) < 0.01
+                and int(row["track_index"] or 0) > 0
+                and str(row["downloaded_at"] or "")
+            ):
                 tracks.append(self._row_to_track(row))
                 continue
 
@@ -231,13 +332,7 @@ class LocalLibrary:
             self.upsert_track(track, mtime=mtime)
             tracks.append(track)
 
-        # Remove stale entries no longer on disk
-        stale = [p for p in existing_map if p not in found_paths]
-        if stale:
-            with self._connect() as conn:
-                conn.executemany("DELETE FROM tracks WHERE local_path = ?", [(p,) for p in stale])
-
-        tracks.sort(key=lambda t: (t.genre.lower(), t.artist.lower(), t.title.lower()))
+        tracks.sort(key=lambda t: (t.track_index if t.track_index > 0 else 999999, t.title.lower()))
         return tracks
 
     def upsert_track(self, track: Track, mtime: Optional[float] = None) -> None:
@@ -246,14 +341,19 @@ class LocalLibrary:
         p = Path(track.local_path)
         if mtime is None and p.is_file():
             mtime = p.stat().st_mtime
+        if track.track_index <= 0:
+            track.track_index = self.allocate_next_number()
+        if not track.downloaded_at:
+            track.downloaded_at = datetime.now().strftime("%Y-%m-%d %H:%M")
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO tracks (
                     local_path, video_id, title, artist, album, genre, duration,
                     release_year, track_number, bitrate_kbps, file_size_bytes,
-                    webpage_url, playlist_tag, thumbnail_url, mtime
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    webpage_url, playlist_tag, thumbnail_url, mtime,
+                    track_index, downloaded_at, waveform_sig
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(local_path) DO UPDATE SET
                     video_id=excluded.video_id,
                     title=excluded.title,
@@ -268,7 +368,10 @@ class LocalLibrary:
                     webpage_url=excluded.webpage_url,
                     playlist_tag=excluded.playlist_tag,
                     thumbnail_url=excluded.thumbnail_url,
-                    mtime=excluded.mtime
+                    mtime=excluded.mtime,
+                    track_index=excluded.track_index,
+                    downloaded_at=excluded.downloaded_at,
+                    waveform_sig=excluded.waveform_sig
                 """,
                 (
                     track.local_path,
@@ -286,6 +389,9 @@ class LocalLibrary:
                     track.playlist_tag,
                     track.thumbnail_url,
                     mtime or 0.0,
+                    track.track_index,
+                    track.downloaded_at,
+                    track.waveform_sig,
                 ),
             )
 
@@ -307,12 +413,17 @@ class LocalLibrary:
             file_size_bytes=int(row["file_size_bytes"] or 0),
             source_kind="local",
             item_type="track",
+            track_index=int(row["track_index"] or 0),
+            downloaded_at=str(row["downloaded_at"] or ""),
+            waveform_sig=str(row["waveform_sig"] or ""),
         )
 
     def get_tracks(self, genre_filter: Optional[str] = None, query: str = "", playlist_filter: Optional[str] = None) -> list[Track]:
-        """Return indexed local tracks filtered by genre, playlist tag, or search text."""
+        """Return indexed local tracks filtered by #number, date, genre, playlist tag, or text."""
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM tracks ORDER BY genre COLLATE NOCASE, artist COLLATE NOCASE, title COLLATE NOCASE").fetchall()
+            rows = conn.execute(
+                "SELECT * FROM tracks ORDER BY CASE WHEN track_index > 0 THEN 0 ELSE 1 END, track_index ASC, title COLLATE NOCASE"
+            ).fetchall()
         tracks = [self._row_to_track(r) for r in rows if Path(r["local_path"]).is_file()]
         if genre_filter and genre_filter.lower() != "all":
             gf = genre_filter.lower()
@@ -322,14 +433,23 @@ class LocalLibrary:
             tracks = [t for t in tracks if t.playlist_tag.lower() == pf]
         if query:
             q = query.strip().lower()
-            tracks = [
-                t for t in tracks
-                if q in t.title.lower() or q in t.artist.lower() or q in t.album.lower() or q in t.genre.lower()
-            ]
+            if q.startswith("#") and q[1:].isdigit():
+                num = int(q[1:])
+                tracks = [t for t in tracks if t.track_index == num]
+            else:
+                tracks = [
+                    t for t in tracks
+                    if q in t.title.lower()
+                    or q in t.artist.lower()
+                    or q in t.album.lower()
+                    or q in t.genre.lower()
+                    or q in t.downloaded_at.lower()
+                    or q == str(t.track_index)
+                    or f"#{t.track_index}" == q
+                ]
         return tracks
 
     def get_local_genres(self) -> list[tuple[str, int]]:
-        """Return [(genre_name, count), ...] from indexed local songs."""
         tracks = self.get_tracks()
         counts: dict[str, int] = {}
         for t in tracks:
@@ -338,7 +458,6 @@ class LocalLibrary:
         return sorted(counts.items(), key=lambda x: x[0].lower())
 
     def get_local_playlist_tags(self) -> list[tuple[str, int]]:
-        """Return [(playlist_tag, count), ...] for tracks downloaded from playlists."""
         tracks = self.get_tracks()
         counts: dict[str, int] = {}
         for t in tracks:
@@ -346,38 +465,39 @@ class LocalLibrary:
                 counts[t.playlist_tag] = counts.get(t.playlist_tag, 0) + 1
         return sorted(counts.items(), key=lambda x: x[0].lower())
 
-    def find_local_match(self, video_id: str = "", title: str = "", artist: str = "") -> Optional[Track]:
-        """Match a streaming track against local MP3s by video_id or title/artist."""
-        with self._connect() as conn:
-            if video_id:
-                row = conn.execute("SELECT * FROM tracks WHERE video_id = ? LIMIT 1", (video_id,)).fetchone()
-                if row and Path(row["local_path"]).is_file():
-                    return self._row_to_track(row)
-            if title and artist:
-                row = conn.execute(
-                    "SELECT * FROM tracks WHERE LOWER(title) = LOWER(?) AND LOWER(artist) = LOWER(?) LIMIT 1",
-                    (title.strip(), artist.strip()),
-                ).fetchone()
-                if row and Path(row["local_path"]).is_file():
-                    return self._row_to_track(row)
-        return None
+    def find_local_match(self, video_id: str = "", title: str = "", artist: str = "", duration: float = 0.0) -> Optional[Track]:
+        """Match a streaming track against local MP3s by video_id or exact normalized name + playback time."""
+        local_tracks = self.get_tracks()
+        probe = Track(video_id=video_id, title=title, artist=artist, duration=duration)
+        return find_existing_download(probe, local_tracks)
 
     def annotate_local_status(self, tracks: list[Track]) -> list[Track]:
-        """Attach local_path onto remote tracks if already downloaded."""
+        """Attach local_path, track_index, bitrate, and downloaded_at onto remote tracks if already downloaded."""
+        local_tracks = self.get_tracks()
         for t in tracks:
             if t.item_type == "track" and not t.local_path:
-                match = self.find_local_match(t.video_id, t.title, t.artist)
+                match = find_existing_download(t, local_tracks)
                 if match:
                     t.local_path = match.local_path
                     t.bitrate_kbps = match.bitrate_kbps
+                    t.track_index = match.track_index
+                    t.downloaded_at = match.downloaded_at
         return tracks
 
     def delete_track(self, local_path: str, cleanup_empty_dir: bool = True) -> tuple[bool, str]:
-        """Safely delete an MP3 from disk, update SQLite index, and optionally remove empty genre dir."""
+        """Safely delete an MP3 from disk, free its sequential number, and update SQLite."""
         target = Path(local_path)
+        freed_num = 0
+        with self._connect() as conn:
+            row = conn.execute("SELECT track_index FROM tracks WHERE local_path = ?", (local_path,)).fetchone()
+            if row:
+                freed_num = int(row["track_index"] or 0)
+
         if not target.exists():
             with self._connect() as conn:
                 conn.execute("DELETE FROM tracks WHERE local_path = ?", (local_path,))
+            if freed_num > 0:
+                self.release_number(freed_num)
             return True, "Removed stale entry from index."
 
         last_err: Optional[Exception] = None
@@ -398,8 +518,9 @@ class LocalLibrary:
 
         with self._connect() as conn:
             conn.execute("DELETE FROM tracks WHERE local_path = ?", (local_path,))
+        if freed_num > 0:
+            self.release_number(freed_num)
 
-        # Clean up empty genre subfolder (never delete music_root itself)
         if cleanup_empty_dir:
             parent = target.parent
             try:
@@ -408,4 +529,17 @@ class LocalLibrary:
             except Exception:
                 pass
 
-        return True, f"Deleted {target.name}"
+        num_tag = f" (#{freed_num} freed)" if freed_num > 0 else ""
+        return True, f"Deleted {target.name}{num_tag}"
+
+    def delete_tracks_batch(self, local_paths: list[str], cleanup_empty_dir: bool = True) -> tuple[int, list[str]]:
+        """Batch delete multiple MP3s and free all of their sequential numbers."""
+        deleted_count = 0
+        errors: list[str] = []
+        for p in local_paths:
+            ok, msg = self.delete_track(p, cleanup_empty_dir=cleanup_empty_dir)
+            if ok:
+                deleted_count += 1
+            else:
+                errors.append(msg)
+        return deleted_count, errors

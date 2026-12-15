@@ -59,6 +59,18 @@ SplashScreen {
     margin-top: 1;
 }
 
+#splash-progress {
+    width: 100%;
+    margin-top: 1;
+}
+
+#splash-timer {
+    width: 100%;
+    text-align: center;
+    color: #A0A0A0;
+    margin-top: 1;
+}
+
 /* ---------------- Header Bar ---------------- */
 HeaderBar {
     height: 3;
@@ -83,6 +95,7 @@ HeaderBar {
     layout: horizontal;
     align-vertical: middle;
     overflow-x: auto;
+    scrollbar-size-horizontal: 0;
 }
 
 .nav-tab {
@@ -217,18 +230,19 @@ HeaderBar {
 }
 
 .subtab-row {
-    height: 2;
+    height: 1;
     layout: horizontal;
-    margin: 0;
+    margin: 1 0 0 0;
     align-vertical: middle;
     overflow-x: auto;
+    scrollbar-size-horizontal: 0;
 }
 
 .pill-btn {
     height: 1;
     min-width: 0;
     width: auto;
-    margin: 1 1 0 0;
+    margin: 0 1 0 0;
     padding: 0 1;
     background: #1C1C1C;
     color: #A0A0A0;
@@ -436,6 +450,7 @@ SeekBar {
     align-vertical: middle;
     align-horizontal: center;
     overflow-x: auto;
+    scrollbar-size-horizontal: 0;
 }
 
 .ctrl-btn {
@@ -524,6 +539,30 @@ ModalScreen {
     padding: 1 2;
     layout: vertical;
     overflow-y: auto;
+}
+
+.modal-card.-wide {
+    width: 98;
+    max-width: 96%;
+    height: 88%;
+}
+
+#dup-table {
+    height: 1fr;
+    min-height: 8;
+    margin: 1 0;
+}
+
+#dup-status-lbl {
+    color: #FF5A5F;
+    height: auto;
+    margin-top: 1;
+}
+
+.pill-btn.-on {
+    background: #E50914;
+    color: #F5F5F5;
+    text-style: bold;
 }
 
 .modal-title {

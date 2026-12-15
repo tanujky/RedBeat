@@ -1,10 +1,20 @@
-"""RedBeat (ytm-red-tui) — Standalone Crimson & Obsidian YouTube Music TUI."""
+"""RedBeat Elite v2.0 (ytm-red-tui) — Crimson & Obsidian YouTube Music TUI.
+
+Created by Dr. Tanuj Kumar Yadav — TKYLabs.in (tkylabs.in@gmail.com)
+"""
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Optional
+
+# Plug-and-play bootstrap before importing third-party libraries
+if os.environ.get("REDBEAT_SKIP_BOOTSTRAP") != "1":
+    from bootstrap import ensure_environment
+
+    ensure_environment(auto_install_system=True)
 
 from textual import on, work
 from textual.app import App, ComposeResult
@@ -12,6 +22,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, DataTable, Input, Label, ListItem, ListView
 
+from core.dedup import scan_duplicates
 from core.downloader import Downloader
 from core.env_check import EnvStatus, run_startup_checks
 from core.library import LocalLibrary
@@ -19,8 +30,10 @@ from core.models import AuthState, DownloadProgress, PlaylistInfo, Track
 from core.player import AudioPlayer
 from core.youtube_client import YouTubeClient
 from ui.widgets import (
+    AlreadyDownloadedModal,
     BottomWatermarkBar,
     DeleteConfirmModal,
+    DuplicateManagerModal,
     HeaderBar,
     LoginModal,
     NowPlayingCard,
@@ -33,9 +46,9 @@ from ui.widgets import (
 
 
 class RedBeatApp(App[None]):
-    """RedBeat — Search, stream, download, organize, and play YouTube Music as tagged MP3s."""
+    """RedBeat Elite v2.0 — Search, stream, download, organize, deduplicate, and play YouTube Music."""
 
-    TITLE = "RedBeat"
+    TITLE = "RedBeat Elite v2.0"
     CSS_PATH = str(Path(__file__).parent / "ui" / "theme.tcss")
 
     BINDINGS = [
@@ -48,6 +61,8 @@ class RedBeatApp(App[None]):
         Binding("p", "prev_track", "Prev", show=True),
         Binding("n", "next_track", "Next", show=True),
         Binding("d", "download_selected", "Download MP3", show=True),
+        Binding("x", "toggle_batch_select", "Select", show=True),
+        Binding("f", "open_dup_filter", "Dup/Wave Filter", show=True),
         Binding("delete", "delete_selected", "Delete MP3", show=True),
         Binding("l", "cycle_loop", "Loop", show=True),
         Binding("ctrl+l", "open_login", "Account", show=True),
@@ -65,6 +80,8 @@ class RedBeatApp(App[None]):
         self.library = LocalLibrary(music_root=env_status.music_root, app_data_dir=env_status.app_data_dir)
         self.config = self.library.load_config()
         self.auth_state: AuthState = self.library.load_auth_state()
+        self.auto_filter_enabled: bool = bool(self.config.get("auto_filter", False))
+
         self.yt_client = YouTubeClient(auth_state=self.auth_state, app_data_dir=env_status.app_data_dir)
         self.player = AudioPlayer(
             initial_volume=int(self.config.get("volume", 85)),
@@ -85,9 +102,11 @@ class RedBeatApp(App[None]):
 
         self.current_tracks: list[Track] = []
         self.selected_track: Optional[Track] = None
+        self.selected_local_paths: set[str] = set()
         self.last_progress: Optional[DownloadProgress] = None
         self.mood_categories: dict[str, list[PlaylistInfo]] = {}
-        self.genre_sidebar_items: list[tuple[str, object]] = []  # ("local_genre"|"local_pl"|"yt_mood"|"yt_playlist", payload)
+        self.genre_sidebar_items: list[tuple[str, object]] = []
+        self._dup_modal_open: bool = False
 
     # ------------------------------------------------------------------
     # Compose Layout
@@ -96,7 +115,7 @@ class RedBeatApp(App[None]):
         yield HeaderBar(id="header-bar")
         with Horizontal(id="workspace"):
             with Vertical(id="left-pane"):
-                # --- Search / Filter Toolbar ---
+                # --- Search / Browse Toolbar ---
                 with Horizontal(id="search-toolbar", classes="toolbar-row"):
                     yield Input(
                         placeholder="Search songs, artists, albums, playlists, or paste a YouTube URL...",
@@ -120,14 +139,21 @@ class RedBeatApp(App[None]):
                     yield Button("🕒 History", id="lib-history", classes="pill-btn")
                     yield Button("🎭 Moods & Genres", id="lib-moods", classes="pill-btn")
 
+                # --- Local Downloads Toolbars ---
                 with Horizontal(id="local-toolbar", classes="toolbar-row"):
                     yield Input(
-                        placeholder="Filter local MP3s by title, artist, album, or genre...",
+                        placeholder="Filter by #number (e.g. #2), date (2026-12-15), title, artist, or genre...",
                         id="local-filter-input",
                         classes="search-input",
                     )
-                    yield Button("↻ Rescan", id="btn-rescan", classes="secondary-btn")
+                    yield Button("↻ Refresh", id="btn-rescan", classes="secondary-btn")
                     yield Button("▶ Play All", id="btn-local-play-all", classes="red-btn")
+
+                with Horizontal(id="local-actions-row", classes="subtab-row"):
+                    yield Button("〰 Dedup/Wave", id="btn-dup-filter", classes="pill-btn")
+                    yield Button("Auto-Filter: OFF", id="btn-auto-filter", classes="pill-btn")
+                    yield Button("☑ Select(X)", id="btn-batch-toggle", classes="pill-btn")
+                    yield Button("🗑 Del Sel", id="btn-batch-delete", classes="pill-btn")
 
                 with Vertical(id="guest-banner"):
                     yield Label("● GUEST MODE ACTIVE — Sign in optionally for personal YouTube Library", classes="guest-banner-title")
@@ -154,22 +180,20 @@ class RedBeatApp(App[None]):
         header.set_auth_state(self.auth_state)
 
         table = self.query_one("#track-table", DataTable)
-        table.add_columns(" ", "Title", "Artist", "Time", "Genre", "Status")
+        table.add_columns("#", "Title", "Artist", "Time", "Genre", "Date", "Status")
 
+        self._update_auto_filter_btn()
         self._update_tab_visibility()
         self.query_one("#player-bar", PlayerBar).update_state(self.player.get_state())
 
-        # Start periodic playback timer (every 0.35s)
         self.set_interval(0.35, self._poll_playback)
 
-        # Flash 2-second developer splash screen before starting main workspace
         if self.show_splash:
             self.push_screen(SplashScreen(), lambda _: self._check_startup_warnings())
         else:
             self._check_startup_warnings()
 
-        # Initial background scans & charts
-        self.load_local_library_bg()
+        self.load_local_library_bg(trigger_autofilter=False)
         self.load_charts_bg()
         self.load_mood_categories_bg()
 
@@ -181,6 +205,15 @@ class RedBeatApp(App[None]):
         if self.current_tracks:
             self._populate_table(self.current_tracks)
 
+    def _update_auto_filter_btn(self) -> None:
+        btn = self.query_one("#btn-auto-filter", Button)
+        if self.auto_filter_enabled:
+            btn.label = "Auto-Filter: ON"
+            btn.add_class("-on")
+        else:
+            btn.label = "Auto-Filter: OFF"
+            btn.remove_class("-on")
+
     def _update_tab_visibility(self) -> None:
         is_search = self.active_tab == "search"
         is_library = self.active_tab == "library"
@@ -191,6 +224,7 @@ class RedBeatApp(App[None]):
         self.query_one("#search-modes").display = is_search
         self.query_one("#library-subtabs").display = is_library
         self.query_one("#local-toolbar").display = is_local
+        self.query_one("#local-actions-row").display = is_local
         self.query_one("#guest-banner").display = is_library and not self.auth_state.is_authenticated
         self.query_one("#genres-list").display = is_genres
 
@@ -208,23 +242,33 @@ class RedBeatApp(App[None]):
         table.clear()
 
         term_w = self.size.width or 120
-        title_max = 18 if term_w < 92 else (28 if term_w < 115 else 38)
-        artist_max = 14 if term_w < 92 else (18 if term_w < 115 else 24)
-        genre_max = 11 if term_w < 92 else 16
+        title_max = 16 if term_w < 92 else (24 if term_w < 115 else 34)
+        artist_max = 12 if term_w < 92 else (16 if term_w < 115 else 22)
+        genre_max = 10 if term_w < 92 else 14
 
         for idx, t in enumerate(tracks):
+            first_col = t.number_str if t.track_index > 0 else t.display_icon
             genre_col = (t.genre or "Uncategorized")[:genre_max]
             title_col = t.title[:title_max] + ("…" if len(t.title) > title_max else "")
             artist_col = t.artist[:artist_max] + ("…" if len(t.artist) > artist_max else "")
+            date_col = t.downloaded_date_short if t.downloaded_at else (t.release_year or "—")
+
+            if t.local_path and t.local_path in self.selected_local_paths:
+                status_col = f"[☑ #{t.track_index}]" if t.track_index > 0 else "[☑ SEL]"
+            else:
+                status_col = t.status_badge
+
             table.add_row(
-                t.display_icon,
+                first_col,
                 title_col,
                 artist_col,
                 t.duration_str,
                 genre_col,
-                t.status_badge,
+                date_col,
+                status_col,
                 key=str(idx),
             )
+
         if status_msg is not None:
             self._set_status(status_msg)
         if tracks:
@@ -247,19 +291,87 @@ class RedBeatApp(App[None]):
         return None
 
     # ------------------------------------------------------------------
-    # Background Data Loaders
+    # Background Data Loaders & Auto-Filter
     # ------------------------------------------------------------------
     @work(thread=True)
-    def load_local_library_bg(self) -> None:
+    def load_local_library_bg(self, trigger_autofilter: bool = False) -> None:
         tracks = self.library.scan_library()
         if self.active_tab == "local":
             self.call_from_thread(
                 self._populate_table,
                 tracks,
-                f"Local Library: {len(tracks)} MP3s in {self.library.music_root}",
+                f"Local Library: {len(tracks)} numbered MP3s in {self.library.music_root}",
             )
         elif self.active_tab == "genres":
             self.call_from_thread(self._refresh_genres_sidebar)
+
+        if trigger_autofilter and self.auto_filter_enabled and len(tracks) > 1:
+            res = scan_duplicates(
+                tracks,
+                mode="both",
+                library_updater=lambda t: self.library.upsert_track(t),
+            )
+            if res.candidates:
+                self.call_from_thread(self._open_duplicate_modal, tracks, True)
+
+    @work(thread=True)
+    def _run_autofilter_check_bg(self) -> None:
+        tracks = self.library.get_tracks()
+        if len(tracks) < 2:
+            return
+        res = scan_duplicates(
+            tracks,
+            mode="both",
+            library_updater=lambda t: self.library.upsert_track(t),
+        )
+        if res.candidates:
+            self.call_from_thread(self._open_duplicate_modal, tracks, True)
+
+    def _open_duplicate_modal(self, tracks: Optional[list[Track]] = None, auto_triggered: bool = False) -> None:
+        if self._dup_modal_open:
+            return
+        all_local = tracks if tracks is not None else self.library.scan_library()
+        if not all_local:
+            self._set_status("No local MP3 files in RedBeat_Music to filter.")
+            return
+        self._dup_modal_open = True
+
+        def _after_dup(paths_to_delete: list[str]) -> None:
+            self._dup_modal_open = False
+            if not paths_to_delete:
+                return
+            for p in paths_to_delete:
+                self.player.release_if_playing_path(p)
+                self.selected_local_paths.discard(p)
+            count, errs = self.library.delete_tracks_batch(paths_to_delete, cleanup_empty_dir=True)
+            msg = f"Removed {count} duplicate song(s); freed #{count} number slot(s) for future downloads."
+            if errs:
+                msg += f" ({len(errs)} error(s))"
+            self._refresh_after_local_change(msg)
+
+        self.push_screen(
+            DuplicateManagerModal(all_local, self.library, initial_mode="both", auto_triggered=auto_triggered),
+            _after_dup,
+        )
+
+    def _refresh_after_local_change(self, msg: str) -> None:
+        if self.active_tab == "local":
+            q = self.query_one("#local-filter-input", Input).value
+            self._populate_table(self.library.get_tracks(query=q), msg)
+        elif self.active_tab == "genres":
+            self._refresh_genres_sidebar()
+            self._set_status(msg)
+        else:
+            local_tracks = self.library.get_tracks()
+            local_by_path = {t.local_path for t in local_tracks if t.local_path}
+            for t in self.current_tracks:
+                if t.local_path and t.local_path not in local_by_path:
+                    t.local_path = None
+                    t.bitrate_kbps = 0
+                    t.track_index = 0
+                    t.downloaded_at = ""
+            self._populate_table(self.current_tracks, msg)
+        self._refresh_player_widgets()
 
     @work(thread=True)
     def load_charts_bg(self) -> None:
@@ -299,7 +411,7 @@ class RedBeatApp(App[None]):
             self.call_from_thread(
                 self._populate_table,
                 tracks,
-                f"{pl_title}: {len(tracks)} tracks — Press Enter to play or [⬇ All] to download playlist",
+                f"{pl_title}: {len(tracks)} tracks — Press Enter to play or [D] / [⬇ Playlist] to download",
             )
         except Exception as exc:
             self.call_from_thread(self._set_status, f"Could not load playlist: {exc}")
@@ -309,7 +421,6 @@ class RedBeatApp(App[None]):
         if subtab == "moods":
             cats = self.mood_categories or self.yt_client.get_mood_categories()
             self.mood_categories = cats
-            # Flatten mood categories into selectable playlist-like rows
             items: list[Track] = []
             for section, plist in cats.items():
                 for p in plist:
@@ -322,11 +433,9 @@ class RedBeatApp(App[None]):
                             genre=p.title,
                             item_type="playlist",
                             webpage_url="",
+                            playlist_tag="__MOOD_CATEGORY__",
                         )
                     )
-            # Tag params so clicking loads mood playlists
-            for t in items:
-                t.playlist_tag = "__MOOD_CATEGORY__"
             self.call_from_thread(
                 self._populate_table,
                 items,
@@ -402,7 +511,7 @@ class RedBeatApp(App[None]):
         for section, plist in self.mood_categories.items():
             for p in plist:
                 self.genre_sidebar_items.append(("yt_mood", p))
-                lv.append(ListItem(Label(f"🎭 {p.title[:24]}")))
+                lv.append(ListItem(Label(f"🎭 {p.title[:22]}")))
 
         if local_genres:
             first_genre = local_genres[0][0]
@@ -457,7 +566,7 @@ class RedBeatApp(App[None]):
 
         if track.is_local and track.local_path:
             self.player.play_source(track, track.local_path, is_local=True)
-            self._set_status(f"▶ Playing local MP3: {track.artist} - {track.title}")
+            self._set_status(f"▶ Playing {track.number_str}: {track.artist} - {track.title}")
             self._refresh_player_widgets()
         else:
             self._stream_track_bg(track)
@@ -508,18 +617,23 @@ class RedBeatApp(App[None]):
 
     def _apply_download_complete(self, saved_track: Track, progress: DownloadProgress) -> None:
         self.query_one("#right-pane", NowPlayingCard).update_download(progress, self.downloader.pending_count)
-        self._set_status(f"✓ Downloaded MP3 to {saved_track.genre}: {Path(saved_track.local_path or '').name}")
+        self._set_status(
+            f"✓ Saved #{saved_track.track_index} to {saved_track.genre}: {Path(saved_track.local_path or '').name}"
+        )
         if self.active_tab == "local":
             q = self.query_one("#local-filter-input", Input).value
-            tracks = self.library.get_tracks(query=q)
-            self._populate_table(tracks)
+            self._populate_table(self.library.get_tracks(query=q))
         else:
-            # Refresh [✓ MP3] badge in current table
             for t in self.current_tracks:
                 if t.video_id and t.video_id == saved_track.video_id:
                     t.local_path = saved_track.local_path
                     t.bitrate_kbps = saved_track.bitrate_kbps
+                    t.track_index = saved_track.track_index
+                    t.downloaded_at = saved_track.downloaded_at
             self._populate_table(self.current_tracks)
+
+        if self.auto_filter_enabled and self.downloader.pending_count == 0:
+            self._run_autofilter_check_bg()
 
     # ------------------------------------------------------------------
     # UI Events
@@ -604,7 +718,23 @@ class RedBeatApp(App[None]):
             if playable:
                 self._play_track(playable[0], queue_source=playable)
         elif bid == "btn-rescan":
-            self.load_local_library_bg()
+            self._set_status("Refreshing library, numbering newly found MP3s, and checking filters...")
+            self.load_local_library_bg(trigger_autofilter=self.auto_filter_enabled)
+        elif bid == "btn-dup-filter":
+            self.action_open_dup_filter()
+        elif bid == "btn-auto-filter":
+            self.auto_filter_enabled = not self.auto_filter_enabled
+            self.config["auto_filter"] = self.auto_filter_enabled
+            self.library.save_config(self.config)
+            self._update_auto_filter_btn()
+            state_txt = "ON (auto-detect & ask consent)" if self.auto_filter_enabled else "OFF"
+            self._set_status(f"Auto-Filter switched {state_txt}.")
+            if self.auto_filter_enabled:
+                self._run_autofilter_check_bg()
+        elif bid == "btn-batch-toggle":
+            self.action_toggle_batch_select()
+        elif bid == "btn-batch-delete":
+            self.action_delete_selected()
         elif bid == "btn-guest-login":
             self.action_open_login()
         elif bid.startswith("mode-"):
@@ -642,7 +772,7 @@ class RedBeatApp(App[None]):
         self._update_tab_visibility()
         if tab_id == "local":
             tracks = self.library.scan_library()
-            self._populate_table(tracks, f"Local Library: {len(tracks)} MP3s in {self.library.music_root}")
+            self._populate_table(tracks, f"Local Library: {len(tracks)} numbered MP3s in {self.library.music_root}")
         elif tab_id == "library":
             self.load_yt_library_subtab_bg(self.library_subtab)
         elif tab_id == "genres":
@@ -704,6 +834,25 @@ class RedBeatApp(App[None]):
         self.library.save_config(self.config)
         self._refresh_player_widgets()
 
+    def action_toggle_batch_select(self) -> None:
+        target = self._get_cursor_track()
+        if not target or not target.is_local or not target.local_path:
+            self._set_status("Batch selection [X] applies to downloaded local MP3 files.")
+            return
+        p = target.local_path
+        if p in self.selected_local_paths:
+            self.selected_local_paths.remove(p)
+        else:
+            self.selected_local_paths.add(p)
+        count = len(self.selected_local_paths)
+        self._populate_table(
+            self.current_tracks,
+            f"{count} track(s) selected for batch deletion (press [Del] to delete)." if count else "Batch selection cleared.",
+        )
+
+    def action_open_dup_filter(self) -> None:
+        self._open_duplicate_modal(auto_triggered=False)
+
     def action_download_selected(self) -> None:
         target = self._get_cursor_track() or self.player.get_state().track
         if not target:
@@ -716,7 +865,21 @@ class RedBeatApp(App[None]):
                 self._download_playlist_bg(target)
             return
 
-        # If this song belongs to an online playlist/album, ask whether to download it alone or the full playlist
+        # Pre-download check: notify user if already downloaded (exact name + playback time or video_id)
+        existing = self.library.find_local_match(target.video_id, target.title, target.artist, target.duration)
+        if existing and self.active_tab != "local":
+            def _after_already(choice: str) -> None:
+                if choice == "play":
+                    self._play_track(existing)
+                elif choice == "download":
+                    self._proceed_download_with_playlist_prompt(target)
+
+            self.push_screen(AlreadyDownloadedModal(target, existing), _after_already)
+            return
+
+        self._proceed_download_with_playlist_prompt(target)
+
+    def _proceed_download_with_playlist_prompt(self, target: Track) -> None:
         playlist_peers = [
             t for t in self.current_tracks
             if t.item_type == "track"
@@ -770,33 +933,35 @@ class RedBeatApp(App[None]):
         self.call_from_thread(self._set_status, f"Queued {added} tracks from '{pl_title}' for MP3 download.")
 
     def action_delete_selected(self) -> None:
-        target = self._get_cursor_track() or self.player.get_state().track
-        if not target or not target.is_local or not target.local_path:
-            self._set_status("Only downloaded local MP3 files can be deleted.")
+        tracks_to_delete: list[Track] = []
+        if self.selected_local_paths:
+            tracks_to_delete = [
+                t for t in self.current_tracks
+                if t.local_path and t.local_path in self.selected_local_paths and t.is_local
+            ]
+        if not tracks_to_delete:
+            target = self._get_cursor_track() or self.player.get_state().track
+            if target and target.is_local and target.local_path:
+                tracks_to_delete = [target]
+
+        if not tracks_to_delete:
+            self._set_status("Select one or more local MP3 files ([X] or highlight) to delete.")
             return
 
         def _after_confirm(confirmed: bool) -> None:
-            if not confirmed or not target.local_path:
+            if not confirmed:
                 return
-            self.player.release_if_playing_path(target.local_path)
-            ok, msg = self.library.delete_track(target.local_path, cleanup_empty_dir=True)
-            self._set_status(msg)
-            if ok:
-                # Clear local_path from current view or rescan local tab
-                if self.active_tab == "local":
-                    q = self.query_one("#local-filter-input", Input).value
-                    self._populate_table(self.library.get_tracks(query=q), msg)
-                elif self.active_tab == "genres":
-                    self._refresh_genres_sidebar()
-                else:
-                    for t in self.current_tracks:
-                        if t.local_path == target.local_path:
-                            t.local_path = None
-                            t.bitrate_kbps = 0
-                    self._populate_table(self.current_tracks, msg)
-                self._refresh_player_widgets()
+            paths = [t.local_path for t in tracks_to_delete if t.local_path]
+            for p in paths:
+                self.player.release_if_playing_path(p)
+                self.selected_local_paths.discard(p)
+            deleted, errs = self.library.delete_tracks_batch(paths, cleanup_empty_dir=True)
+            msg = f"Deleted {deleted} MP3 file(s); freed #{deleted} number slot(s) for future downloads."
+            if errs:
+                msg += f" ({len(errs)} error(s))"
+            self._refresh_after_local_change(msg)
 
-        self.push_screen(DeleteConfirmModal(target), _after_confirm)
+        self.push_screen(DeleteConfirmModal(tracks_to_delete), _after_confirm)
 
     def action_open_login(self) -> None:
         def _after_login(new_auth: Optional[AuthState]) -> None:
@@ -827,7 +992,7 @@ class RedBeatApp(App[None]):
 
 def main() -> int:
     env_status = run_startup_checks()
-    app = RedBeatApp(env_status=env_status)
+    app = RedBeatApp(env_status=env_status, show_splash=True)
     app.run()
     return 0
 
